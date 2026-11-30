@@ -1,0 +1,32 @@
+// Resources embedded into mezzanine.exe by windres.
+// The first icon becomes the .exe's icon in Explorer.
+#include <winver.h>
+#include "resource.h"
+
+IDI_APP_ICON ICON "assets/hud.ico"
+
+// Version information: the name Windows shows for the app in Task Manager,
+// file Properties, and (when you pin it) the taskbar.
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     1,0,0,0
+PRODUCTVERSION  1,0,0,0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"   // US English, Unicode
+        BEGIN
+            VALUE "FileDescription",  "Mezzanine"
+            VALUE "ProductName",      "Mezzanine"
+            VALUE "FileVersion",      "1.0.0"
+            VALUE "ProductVersion",   "1.0.0"
+            VALUE "InternalName",     "mezzanine"
+            VALUE "OriginalFilename", "mezzanine.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
