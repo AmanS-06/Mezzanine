@@ -1,4 +1,12 @@
-# Mezzanine
+<p align="center">
+  <img src="docs/logo.png" alt="Mezzanine logo" width="128">
+</p>
+
+<h1 align="center">Mezzanine</h1>
+
+<p align="center">
+  A glass system monitor that lives above your wallpaper and below your apps.
+</p>
 
 ![Mezzanine on the desktop](docs/screenshots/hero.png)
 
