@@ -11,6 +11,13 @@
  * Position: if has_position is FALSE (first run, or the saved spot is no
  * longer on any screen), the HUD opens in the top-right corner.
  */
+/* Screen corner the HUD is locked to (when position_locked). */
+#define HUD_CORNER_NONE          0   /* locked wherever it was left */
+#define HUD_CORNER_TOP_RIGHT     1
+#define HUD_CORNER_TOP_LEFT      2
+#define HUD_CORNER_BOTTOM_RIGHT  3
+#define HUD_CORNER_BOTTOM_LEFT   4
+
 typedef struct {
     int  width;
     int  height;
@@ -19,6 +26,7 @@ typedef struct {
     int  x;              /* top-left corner, in screen pixels */
     int  y;
     BOOL position_locked;/* TRUE = can't be dragged around */
+    int  corner;         /* HUD_CORNER_*: stays in that corner of the screen */
     BOOL always_on_top;
     HudStyle style;      /* theme, background, accent color, opacity */
     BOOL show_gpu;       /* which extra stats are on */

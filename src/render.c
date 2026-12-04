@@ -183,47 +183,82 @@ double coverage(double distance)
  * The whole-window background: a rounded rectangle filled with `panel`,
  * plus a 1 px `border` along its edge. The canvas must start cleared.
  *
- * Speed trick: the smooth-edge math (a square root per pixel) only
- * matters near the edges. Everything further inside than the corner
- * radius (+ a little for the border and smoothing) is the exact same
- * color, so we compute that color once and copy it. That's ~90% of the
- * pixels done with a plain copy instead of the math.
+ * Speed tricks (the result is exactly the same as doing the math for
+ * every pixel):
+ *  - Everything further inside than the corner radius (+ a little for the
+ *    border and smoothing) is one flat color: computed once, then copied.
+ *  - Along the straight top/bottom edges, every pixel in a row is the
+ *    same, so the math runs once per row.
+ *  - Along the straight left/right edges, every row is the same, so the
+ *    first one is computed and the rest are copies of it.
+ *  Only the four small corner squares need the math per pixel.
  */
+static DWORD panel_pixel(int px, int py, int w, int h, double radius,
+                         Color panel, Color border)
+{
+    DWORD out = 0;
+    double d = rounded_rect_distance(px + 0.5, py + 0.5, 0, 0, w, h, radius);
+    double outer = coverage(d);          /* inside the shape */
+    if (outer > 0) {
+        double inner = coverage(d + 1.0); /* minus the 1 px edge */
+        blend_pixel(&out, panel, outer);
+        blend_pixel(&out, border, outer - inner);
+    }
+    return out;
+}
+
 void fill_panel(Canvas *canvas, double radius, Color panel, Color border)
 {
     int w = canvas->width;
     int h = canvas->height;
     int band = (int)radius + 3;            /* edge zone that needs the math */
 
+    if (w <= 2 * band || h <= 2 * band) {  /* tiny: just do every pixel */
+        for (int py = 0; py < h; py++)
+            for (int px = 0; px < w; px++)
+                canvas->pixels[py * w + px] = panel_pixel(px, py, w, h, radius, panel, border);
+        return;
+    }
+
     DWORD inside = 0;                       /* the interior color, once */
     blend_pixel(&inside, panel, 1.0);
 
+    const DWORD *side_row = NULL;           /* first middle row, to copy */
+
     for (int py = 0; py < h; py++) {
         DWORD *row = &canvas->pixels[py * w];
-        BOOL edge_row = (py < band || py >= h - band);
 
-        for (int px = 0; px < w; px++) {
-            if (!edge_row && px == band) {
-                /* Jump over the flat middle of this row. */
-                int end = w - band;
-                for (int i = px; i < end; i++) row[i] = inside;
-                px = end - 1;
-                continue;
+        if (py < band || py >= h - band) {
+            /* Top/bottom edge row: corners per pixel, middle once. */
+            for (int px = 0; px < band; px++) {
+                row[px] = panel_pixel(px, py, w, h, radius, panel, border);
+                row[w - 1 - px] = panel_pixel(w - 1 - px, py, w, h, radius, panel, border);
             }
-
-            double d = rounded_rect_distance(px + 0.5, py + 0.5,
-                                             0, 0, w, h, radius);
-            double outer = coverage(d);          /* inside the shape */
-            if (outer > 0) {
-                double inner = coverage(d + 1.0); /* minus the 1 px edge */
-                blend_pixel(&row[px], panel, outer);
-                blend_pixel(&row[px], border, outer - inner);
+            DWORD middle = panel_pixel(band, py, w, h, radius, panel, border);
+            for (int px = band; px < w - band; px++) row[px] = middle;
+        } else if (!side_row) {
+            /* First middle row: left/right edges per pixel. */
+            for (int px = 0; px < band; px++) {
+                row[px] = panel_pixel(px, py, w, h, radius, panel, border);
+                row[w - 1 - px] = panel_pixel(w - 1 - px, py, w, h, radius, panel, border);
             }
+            for (int px = band; px < w - band; px++) row[px] = inside;
+            side_row = row;
+        } else {
+            /* Every other middle row looks exactly like the first. */
+            CopyMemory(row, side_row, (size_t)w * sizeof(DWORD));
         }
     }
 }
 
-/* Fill a rounded rectangle with smooth edges. */
+/*
+ * Fill a rounded rectangle with smooth edges.
+ *
+ * Away from the rounded ends, the shape's edge is a straight line, so
+ * every pixel in a row gets the same coverage: compute it once per row.
+ * Blending the same color at the same coverage onto the same background
+ * gives the same result, so that is remembered too.
+ */
 void fill_rounded_rect(
     Canvas *canvas, int x, int y, int w, int h, double radius, Color color)
 {
@@ -231,17 +266,42 @@ void fill_rounded_rect(
         return;
     }
 
+    /* Columns where the distance depends only on the row. */
+    double reach = radius + h / 2.0;
+    int middle_first = (int)ceil(x + reach - 0.5);
+    int middle_last  = (int)floor(x + w - reach - 0.5);
+
     for (int py = y; py < y + h; py++) {
         if (py < 0 || py >= canvas->height) continue;
+
+        double row_coverage = -1.0;            /* not computed yet */
+        DWORD last_in = 0, last_out = 0;
+        double last_c = -1.0;
 
         for (int px = x; px < x + w; px++) {
             if (px < 0 || px >= canvas->width) continue;
 
-            double d = rounded_rect_distance(px + 0.5, py + 0.5,
-                                             x, y, w, h, radius);
-            double c = coverage(d);
-            if (c > 0) {
-                blend_pixel(&canvas->pixels[py * canvas->width + px], color, c);
+            double c;
+            if (px >= middle_first && px <= middle_last) {
+                if (row_coverage < 0) {
+                    row_coverage = coverage(rounded_rect_distance(
+                        px + 0.5, py + 0.5, x, y, w, h, radius));
+                }
+                c = row_coverage;
+            } else {
+                c = coverage(rounded_rect_distance(px + 0.5, py + 0.5,
+                                                   x, y, w, h, radius));
+            }
+            if (c <= 0) continue;
+
+            DWORD *dst = &canvas->pixels[py * canvas->width + px];
+            if (c == last_c && *dst == last_in) {
+                *dst = last_out;               /* same input, same answer */
+            } else {
+                last_in = *dst;
+                last_c = c;
+                blend_pixel(dst, color, c);
+                last_out = *dst;
             }
         }
     }
@@ -279,6 +339,91 @@ static void draw_bar(
     fill_rounded_rect(canvas, x, y, fill, height, radius, theme->accent);
 }
 
+/*
+ * Text is drawn TEXT_SUPERSAMPLE times bigger into a scratch "mask" image,
+ * then shrunk onto the canvas. Fonts and the mask image are kept between
+ * frames: creating them every time was the slowest part of a redraw.
+ */
+#define FONT_CACHE_SIZE 8
+
+static struct {
+    int   size;
+    BOOL  bold;
+    HFONT font;
+} font_cache[FONT_CACHE_SIZE];
+static int font_cache_next = 0;
+
+static HDC     mask_dc = NULL;
+static HBITMAP mask_image = NULL;
+static DWORD  *mask_pixels = NULL;
+static int     mask_capacity_w = 0;   /* the mask image only ever grows */
+static int     mask_capacity_h = 0;
+
+/* A Segoe UI font of this pixel size (made once, then reused). */
+static HFONT get_font(int size, BOOL bold)
+{
+    for (int i = 0; i < FONT_CACHE_SIZE; i++) {
+        if (font_cache[i].font && font_cache[i].size == size &&
+            font_cache[i].bold == bold) {
+            return font_cache[i].font;
+        }
+    }
+
+    /* Not cached: replace the oldest entry. */
+    int slot = font_cache_next;
+    font_cache_next = (font_cache_next + 1) % FONT_CACHE_SIZE;
+    if (font_cache[slot].font) {
+        SelectObject(mask_dc, GetStockObject(SYSTEM_FONT));  /* can't delete a selected font */
+        DeleteObject(font_cache[slot].font);
+    }
+
+    font_cache[slot].size = size;
+    font_cache[slot].bold = bold;
+    font_cache[slot].font = CreateFontW(
+        -size, 0, 0, 0,
+        bold ? FW_BOLD : FW_NORMAL,
+        FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        ANTIALIASED_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE,
+        L"Segoe UI"
+    );
+    return font_cache[slot].font;
+}
+
+/* Make sure the mask image is at least w x h. */
+static BOOL ensure_mask(HDC reference, int w, int h)
+{
+    if (!mask_dc) {
+        mask_dc = CreateCompatibleDC(reference);
+        if (!mask_dc) {
+            return FALSE;
+        }
+        SetTextColor(mask_dc, RGB(255, 255, 255));
+        SetBkMode(mask_dc, TRANSPARENT);
+    }
+    if (mask_image && w <= mask_capacity_w && h <= mask_capacity_h) {
+        return TRUE;
+    }
+
+    int new_w = w > mask_capacity_w ? w : mask_capacity_w;
+    int new_h = h > mask_capacity_h ? h : mask_capacity_h;
+    DWORD *pixels = NULL;
+    HBITMAP image = create_image(reference, new_w, new_h, &pixels);
+    if (!image) {
+        return FALSE;
+    }
+    SelectObject(mask_dc, image);
+    if (mask_image) {
+        DeleteObject(mask_image);   /* the old one is no longer selected */
+    }
+    mask_image = image;
+    mask_pixels = pixels;
+    mask_capacity_w = new_w;
+    mask_capacity_h = new_h;
+    return TRUE;
+}
+
 /* Draw one line of text, vertically centered (align: DT_LEFT/CENTER/RIGHT). */
 void draw_text_aligned(
     Canvas *canvas,
@@ -291,7 +436,42 @@ void draw_text_aligned(
         font_size = 8;
     }
 
+    const int ss = TEXT_SUPERSAMPLE;
+
+    if (!ensure_mask(canvas->reference, 1, 1)) {
+        return;
+    }
+    HFONT font = get_font(font_size * ss, bold);
+    if (!font) {
+        return;
+    }
+    SelectObject(mask_dc, font);
+
+    /*
+     * Only the part of the box the text actually covers needs work.
+     * Measure the text and work out where DrawText will put it, plus a
+     * few pixels of slack for letters that reach past their advance width.
+     */
+    SIZE extent;
+    int length = (int)wcslen(text);
+    if (!GetTextExtentPoint32W(mask_dc, text, length, &extent)) {
+        return;
+    }
+    int text_left;                                     /* in mask units */
+    if (align & DT_RIGHT) {
+        text_left = (x + width) * ss - extent.cx;
+    } else if (align & DT_CENTER) {
+        text_left = x * ss + (width * ss - extent.cx) / 2;
+    } else {
+        text_left = x * ss;
+    }
+    const int slack = 3;                               /* canvas pixels */
+    int ink_left  = (text_left >= 0 ? text_left / ss : -((-text_left + ss - 1) / ss)) - slack;
+    int ink_right = (text_left + extent.cx + ss - 1) / ss + slack;
+
     RECT box = { x, y, x + width, y + height };
+    if (box.left < ink_left)   box.left = ink_left;
+    if (box.right > ink_right) box.right = ink_right;
 
     /* Clip the box to the canvas. */
     if (box.left < 0) box.left = 0;
@@ -302,48 +482,37 @@ void draw_text_aligned(
         return;
     }
 
-    const int ss = TEXT_SUPERSAMPLE;
     int box_w = box.right - box.left;
     int box_h = box.bottom - box.top;
+    int mask_w = box_w * ss;
+    int mask_h = box_h * ss;
 
-    /* 1. A black mask image, `ss` times bigger than the text box. */
-    DWORD *mask = NULL;
-    HBITMAP mask_image = create_image(canvas->reference, box_w * ss, box_h * ss, &mask);
-    if (!mask_image) {
+    /* 1. A black mask, `ss` times bigger than the (trimmed) text box. */
+    if (!ensure_mask(canvas->reference, mask_w, mask_h)) {
         return;
     }
-    HDC mask_dc = CreateCompatibleDC(canvas->reference);
-    HGDIOBJ old_image = SelectObject(mask_dc, mask_image);
-    ZeroMemory(mask, (size_t)box_w * ss * box_h * ss * sizeof(DWORD));
+    SelectObject(mask_dc, font);
+    int stride = mask_capacity_w;
+    for (int row = 0; row < mask_h; row++) {
+        ZeroMemory(&mask_pixels[row * stride], (size_t)mask_w * sizeof(DWORD));
+    }
 
     /* 2. Draw the text in white, `ss` times bigger. At that size GDI
-     *    always smooths the edges (gray level = coverage). */
-    HFONT font = CreateFontW(
-        -font_size * ss, 0, 0, 0,
-        bold ? FW_BOLD : FW_NORMAL,
-        FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE,
-        L"Segoe UI"
-    );
-    HGDIOBJ old_font = SelectObject(mask_dc, font);
-
-    SetTextColor(mask_dc, RGB(255, 255, 255));
-    SetBkMode(mask_dc, TRANSPARENT);
-
-    /* The full (unclipped) text box, in big-mask coordinates. */
+     *    always smooths the edges (gray level = coverage). The text box
+     *    is the full (untrimmed) one, so the text lands exactly where it
+     *    would without trimming. */
     RECT text_box = {
         (x - box.left) * ss,
         (y - box.top) * ss,
         (x - box.left + width) * ss,
         (y - box.top + height) * ss
     };
-    DrawTextW(mask_dc, text, -1, &text_box,
+    HRGN clip = CreateRectRgn(0, 0, mask_w, mask_h);   /* stay inside our area */
+    SelectClipRgn(mask_dc, clip);
+    DrawTextW(mask_dc, text, length, &text_box,
               align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    SelectObject(mask_dc, old_font);
-    DeleteObject(font);
+    SelectClipRgn(mask_dc, NULL);
+    DeleteObject(clip);
     GdiFlush();   // make sure GDI has finished writing the mask pixels
 
     /*
@@ -351,14 +520,13 @@ void draw_text_aligned(
      *    mask. That average is how much of the pixel the text covers.
      *    Paint the real text color onto the canvas with that coverage.
      */
-    int mask_w = box_w * ss;
     double block = (double)ss * ss * 255.0;
 
     for (int py = 0; py < box_h; py++) {
         for (int px = 0; px < box_w; px++) {
             unsigned sum = 0;
             for (int sy = 0; sy < ss; sy++) {
-                const DWORD *row = &mask[(py * ss + sy) * mask_w + px * ss];
+                const DWORD *row = &mask_pixels[(py * ss + sy) * stride + px * ss];
                 for (int sx = 0; sx < ss; sx++) {
                     sum += (row[sx] >> 8) & 0xFF;   // green channel
                 }
@@ -369,10 +537,6 @@ void draw_text_aligned(
             }
         }
     }
-
-    SelectObject(mask_dc, old_image);
-    DeleteDC(mask_dc);
-    DeleteObject(mask_image);
 }
 
 /* Left-aligned text (what the HUD uses everywhere). */

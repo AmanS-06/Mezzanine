@@ -55,16 +55,17 @@ RAM:
 - **Move it:** drag it anywhere. It opens in the same spot next time.
 - **Resize it:** drag an edge or corner. It keeps its proportions, so text
   never gets squashed. "Lock size" stops accidental resizing.
-- **Lock it in place:** "Lock position" stops it from being dragged.
-  "Lock to top-right corner" snaps it back to the corner and locks it
-  there.
+- **Lock it in place:** "Lock position" stops it from being dragged,
+  wherever it is. "Lock to corner" snaps it into the top-right, top-left,
+  bottom-right or bottom-left corner of the screen and keeps it there,
+  even if the screen size or the taskbar changes.
 - **Hide / show it:** left-click the tray icon.
 - **Menu:** right-click the HUD or the tray icon:
   - *Hide to tray / Show HUD*
   - *Always on top*
   - *Lock position*
   - *Lock size*
-  - *Lock to top-right corner*
+  - *Lock to corner*: top right, top left, bottom right or bottom left
   - *Appearance...*: theme, colors and see-through amount, with a color
     picker. Changes show instantly.
   - *Show*: turn GPU, Network speed and Disk space on or off
@@ -98,13 +99,20 @@ with the NVIDIA driver.
 
 ## How light is it?
 
-Very. On a typical laptop it uses about 0.2% of one CPU core and roughly
-3 MB of memory. Two things keep it that way:
+Very. On a typical laptop it uses under 0.1% of one CPU core while your
+apps cover it (most of the time), about 0.3% while you're looking at it,
+and roughly 4 MB of memory. A few things keep it that way:
 
-- It **doesn't redraw while it's hidden** behind other windows, which is
-  most of the time. It catches up the moment you can see it again.
-- Drawing is done efficiently: the expensive smooth-edge math only runs
-  on the panel's edges, not on every pixel.
+- It **doesn't redraw while it's hidden** behind other windows. It
+  catches up the moment you can see it again.
+- **Drawing only does work where it's needed.** The smooth-edge math
+  runs once per row along straight edges instead of on every pixel, and
+  text is drawn in a box the size of the text, not the whole panel.
+- **Network speed is read from just the adapters in use.** Windows keeps
+  a list of about 50 network "layers"; reading all of it every second
+  was the most expensive thing the app did. Now it reads two or three
+  entries, and only rereads the full list occasionally to spot new
+  hardware.
 
 With GPU stats on, the `nvidia-smi` helper adds about 20 MB of memory.
 
@@ -126,6 +134,8 @@ Colors are written the way web designers write them (`#RRGGBB`):
     X=1489             ; where it sits on screen (top-left corner, in pixels)
     Y=0
     PositionLocked=1   ; 1 = can't be dragged
+    Corner=1           ; locked to: 0 = nowhere in particular, 1 = top right,
+                       ;   2 = top left, 3 = bottom right, 4 = bottom left
     Theme=2            ; 0 = Dark, 1 = Light, 2 = Custom
     Background=#1E3A8A ; background color, used when Theme=2
     Accent=#F0C828     ; color of the bars

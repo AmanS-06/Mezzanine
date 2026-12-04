@@ -49,7 +49,10 @@
 #define MENU_SHOW_NET    1007
 #define MENU_SHOW_DISK   1008
 #define MENU_LOCK_POS    1009   // stop it from being dragged around
-#define MENU_TOP_RIGHT   1010   // move to the top-right corner and lock there
+#define MENU_CORNER_TR   1010   // "Lock to corner" submenu: move to that
+#define MENU_CORNER_TL   1011   // corner of the screen and stay locked there
+#define MENU_CORNER_BR   1012
+#define MENU_CORNER_BL   1013
 
 /* Glass state, decided when the window is created. */
 static BOOL glass_enabled = FALSE;       // blur behind the HUD works
@@ -66,6 +69,7 @@ static HudSettings settings = {
     FALSE,                   // size_locked
     FALSE, 0, 0,             // has_position, x, y (none yet: top-right)
     FALSE,                   // position_locked
+    HUD_CORNER_NONE,         // corner (locked to a screen corner?)
     FALSE,                   // always_on_top
     {                        // colors
         HUD_THEME_DARK,
@@ -113,8 +117,9 @@ static int disk_ticks = 0;
 /* TRUE while the HUD is being moved/resized with the mouse. */
 static BOOL in_size_move = FALSE;
 
-/* While resizing: was the HUD touching the right edge when it started? */
+/* While resizing: which sides stay put (decided when the resize starts). */
 static BOOL resize_anchor_right = FALSE;
+static BOOL resize_anchor_bottom = FALSE;
 
 /* TRUE if a redraw was skipped because the HUD was covered. */
 static BOOL display_stale = FALSE;
@@ -168,9 +173,12 @@ static int max_width(void)
     return w < HUD_MIN_WIDTH ? HUD_MIN_WIDTH : w;
 }
 
+static void get_anchors(HWND hwnd, BOOL *right, BOOL *bottom);
+
 /*
  * Make the window height match its content (after a stat is turned on or
- * off, or e.g. the GPU becomes readable). The top edge stays in place.
+ * off, or e.g. the GPU becomes readable). The top edge stays in place,
+ * or the bottom edge if the HUD sits at the bottom of the screen.
  */
 static void fit_height(HWND hwnd)
 {
@@ -180,9 +188,13 @@ static void fit_height(HWND hwnd)
     int height = height_for_width(width);
 
     if (height != rc.bottom - rc.top) {
-        SetWindowPos(hwnd, NULL, 0, 0, width, height,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        BOOL right, bottom;
+        get_anchors(hwnd, &right, &bottom);
+        int top = bottom ? rc.bottom - height : rc.top;
+        SetWindowPos(hwnd, NULL, rc.left, top, width, height,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
         settings.height = height;
+        settings.y = top;
     }
 }
 
@@ -224,15 +236,34 @@ static RECT work_area_of(HWND hwnd)
 }
 
 /*
- * When the position is locked, resizing keeps one corner still: the
- * top-right one if the HUD touches the right edge of the screen,
+ * Which corner stays still when the HUD changes size: the corner it's
+ * locked to, otherwise whichever screen edges it touches (right / bottom),
  * otherwise the top-left one.
  */
-static BOOL anchored_right(HWND hwnd)
+static void get_anchors(HWND hwnd, BOOL *right, BOOL *bottom)
 {
+    if (settings.position_locked && settings.corner != HUD_CORNER_NONE) {
+        *right  = settings.corner == HUD_CORNER_TOP_RIGHT ||
+                  settings.corner == HUD_CORNER_BOTTOM_RIGHT;
+        *bottom = settings.corner == HUD_CORNER_BOTTOM_RIGHT ||
+                  settings.corner == HUD_CORNER_BOTTOM_LEFT;
+        return;
+    }
     RECT rc, work = work_area_of(hwnd);
     GetWindowRect(hwnd, &rc);
-    return rc.right >= work.right;
+    *right  = rc.right >= work.right;
+    *bottom = rc.bottom >= work.bottom;
+}
+
+/* Where the HUD goes in `corner` of `work`, at this size. */
+static POINT corner_position(int corner, RECT work, int width, int height)
+{
+    POINT p;
+    BOOL right  = corner == HUD_CORNER_TOP_RIGHT || corner == HUD_CORNER_BOTTOM_RIGHT;
+    BOOL bottom = corner == HUD_CORNER_BOTTOM_RIGHT || corner == HUD_CORNER_BOTTOM_LEFT;
+    p.x = right  ? work.right - width - HUD_MARGIN_RIGHT : work.left;
+    p.y = bottom ? work.bottom - height : work.top + HUD_MARGIN_TOP;
+    return p;
 }
 
 static LRESULT hit_test(HWND hwnd, LPARAM lParam)
@@ -249,12 +280,18 @@ static LRESULT hit_test(HWND hwnd, LPARAM lParam)
         return body;
     }
 
-    /* Locked in place: only the edges that keep the anchored corner still. */
+    /*
+     * Locked in place: only the edges away from the anchored corner, so
+     * that corner stays exactly where it is.
+     */
     if (settings.position_locked) {
-        BOOL ok = anchored_right(hwnd)
-            ? (hit == HTLEFT  || hit == HTBOTTOM || hit == HTBOTTOMLEFT)
-            : (hit == HTRIGHT || hit == HTBOTTOM || hit == HTBOTTOMRIGHT);
-        return ok ? hit : HTCLIENT;
+        BOOL right, bottom;
+        get_anchors(hwnd, &right, &bottom);
+        LRESULT side   = right  ? HTLEFT : HTRIGHT;
+        LRESULT end    = bottom ? HTTOP  : HTBOTTOM;
+        LRESULT corner = right ? (bottom ? HTTOPLEFT  : HTBOTTOMLEFT)
+                               : (bottom ? HTTOPRIGHT : HTBOTTOMRIGHT);
+        return (hit == side || hit == end || hit == corner) ? hit : HTCLIENT;
     }
     return hit;
 }
@@ -315,6 +352,23 @@ static void remember_position(HWND hwnd)
     settings.has_position = TRUE;
 }
 
+/* Move the HUD into the corner it's locked to (on the screen it's on). */
+static void snap_to_corner(HWND hwnd)
+{
+    if (!settings.position_locked || settings.corner == HUD_CORNER_NONE) {
+        return;
+    }
+    RECT rc;
+    GetWindowRect(hwnd, &rc);
+    POINT p = corner_position(settings.corner, work_area_of(hwnd),
+                              rc.right - rc.left, rc.bottom - rc.top);
+    if (p.x != rc.left || p.y != rc.top) {
+        SetWindowPos(hwnd, NULL, p.x, p.y, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    remember_position(hwnd);
+}
+
 /* Hide the HUD to the tray, or bring it back. */
 static void set_hud_visible(HWND hwnd, BOOL visible)
 {
@@ -362,7 +416,22 @@ static void show_context_menu(HWND hwnd)
         MENU_LOCK_SIZE,
         L"Lock size"
     );
-    AppendMenuW(menu, MF_STRING, MENU_TOP_RIGHT, L"Lock to top-right corner");
+    // "Lock to corner" submenu: snap into a screen corner and stay there.
+    HMENU corner_menu = CreatePopupMenu();
+    if (corner_menu) {
+        static const struct { int corner; UINT id; const wchar_t *name; } CORNERS[] = {
+            { HUD_CORNER_TOP_RIGHT,    MENU_CORNER_TR, L"Top right" },
+            { HUD_CORNER_TOP_LEFT,     MENU_CORNER_TL, L"Top left" },
+            { HUD_CORNER_BOTTOM_RIGHT, MENU_CORNER_BR, L"Bottom right" },
+            { HUD_CORNER_BOTTOM_LEFT,  MENU_CORNER_BL, L"Bottom left" },
+        };
+        for (int i = 0; i < 4; i++) {
+            BOOL here = settings.position_locked && settings.corner == CORNERS[i].corner;
+            AppendMenuW(corner_menu, MF_STRING | (here ? MF_CHECKED : 0),
+                        CORNERS[i].id, CORNERS[i].name);
+        }
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)corner_menu, L"Lock to corner");
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, MENU_APPEARANCE, L"Appearance...");
 
@@ -429,20 +498,20 @@ static void run_menu_command(HWND hwnd, int choice)
         config_save(&settings);
     } else if (choice == MENU_LOCK_POS) {
         settings.position_locked = !settings.position_locked;
+        settings.corner = HUD_CORNER_NONE;   // locked (or freed) right here
         remember_position(hwnd);
         config_save(&settings);
         data.position_locked = settings.position_locked;
         InvalidateRect(hwnd, NULL, FALSE);   // footer text changes
-    } else if (choice == MENU_TOP_RIGHT) {
-        // Snap to the top-right corner of this screen and lock it there.
-        RECT rc, work = work_area_of(hwnd);
-        GetWindowRect(hwnd, &rc);
-        SetWindowPos(hwnd, NULL,
-                     work.right - (rc.right - rc.left) - HUD_MARGIN_RIGHT,
-                     work.top + HUD_MARGIN_TOP, 0, 0,
-                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    } else if (choice >= MENU_CORNER_TR && choice <= MENU_CORNER_BL) {
+        // Snap to that corner of this screen and lock it there.
+        static const int CORNER_FOR_MENU[] = {
+            HUD_CORNER_TOP_RIGHT, HUD_CORNER_TOP_LEFT,
+            HUD_CORNER_BOTTOM_RIGHT, HUD_CORNER_BOTTOM_LEFT
+        };
+        settings.corner = CORNER_FOR_MENU[choice - MENU_CORNER_TR];
         settings.position_locked = TRUE;
-        remember_position(hwnd);
+        snap_to_corner(hwnd);
         config_save(&settings);
         data.position_locked = TRUE;
         InvalidateRect(hwnd, NULL, FALSE);
@@ -584,19 +653,28 @@ static LRESULT CALLBACK WndProc(
             if (width > max_width())   width = max_width();
             int height = height_for_width(width);
 
-            // Bottom edge: grows to the left, except when locked in place
-            // away from the right edge (then the left edge stays put).
-            BOOL bottom_grows_left = !settings.position_locked || resize_anchor_right;
+            /*
+             * Dragging a top/bottom edge also changes the width: it grows
+             * to the left, unless it's locked in place away from the right
+             * edge. Dragging a left/right edge also changes the height: it
+             * grows downward, unless it's locked to the bottom.
+             */
+            BOOL locked = settings.position_locked;
+            BOOL move_left = (wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT ||
+                              wParam == WMSZ_BOTTOMLEFT) ||
+                             ((wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM) &&
+                              (!locked || resize_anchor_right));
+            BOOL move_top  = (wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT ||
+                              wParam == WMSZ_TOPRIGHT) ||
+                             ((wParam == WMSZ_LEFT || wParam == WMSZ_RIGHT) &&
+                              locked && resize_anchor_bottom);
 
-            if (wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT ||
-                wParam == WMSZ_BOTTOMLEFT || wParam == WMSZ_TOP ||
-                (wParam == WMSZ_BOTTOM && bottom_grows_left)) {
+            if (move_left) {
                 r->left = r->right - width;
             } else {
                 r->right = r->left + width;
             }
-            if (wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT ||
-                wParam == WMSZ_TOPRIGHT) {
+            if (move_top) {
                 r->top = r->bottom - height;
             } else {
                 r->bottom = r->top + height;
@@ -616,7 +694,7 @@ static LRESULT CALLBACK WndProc(
         case WM_ENTERSIZEMOVE:
             desktop_set_dragging(TRUE);      // drag started
             in_size_move = TRUE;
-            resize_anchor_right = anchored_right(hwnd);
+            get_anchors(hwnd, &resize_anchor_right, &resize_anchor_bottom);
             return 0;
 
         case WM_EXITSIZEMOVE:
@@ -662,7 +740,14 @@ static LRESULT CALLBACK WndProc(
             return 0;
 
         case WM_DISPLAYCHANGE:
+            snap_to_corner(hwnd);            // resolution changed
             InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+
+        case WM_SETTINGCHANGE:
+            if (wParam == SPI_SETWORKAREA && !in_size_move) {
+                snap_to_corner(hwnd);        // taskbar moved or resized
+            }
             return 0;
 
         case WM_CLOSE:
@@ -763,7 +848,17 @@ HWND window_create(HINSTANCE instance, int show_command)
             if (y < area.top)  y = area.top;
             start_x = x;
             start_y = y;
+            work = area;                 // the screen it was on
         }
+    }
+
+    // Locked to a corner: go to that corner (the screen size or taskbar
+    // may have changed since last time).
+    if (settings.position_locked && settings.corner != HUD_CORNER_NONE) {
+        POINT p = corner_position(settings.corner, work,
+                                  settings.width, settings.height);
+        start_x = p.x;
+        start_y = p.y;
     }
 
     HWND hwnd = CreateWindowExW(
