@@ -419,9 +419,9 @@ HBITMAP create_image(HDC reference, int width, int height, DWORD **pixels)
  *   ===========-----------------------
  *   RAM                     13.4 / 23.7 GB
  *   GPU              2%  ·  62°C  ·  1.2 / 8 GB
- *   NET                ↓ 1.2 MB/s   ↑ 34 KB/s   <- "text row" (no bar)
+ *   NET                ↓ 9.60 Mbps  ↑ 0.27 Mbps   <- "text row" (no bar)
  *   C:      234 / 258 GB    D:     28 / 217 GB  <- disks, two per row
- *   DRAG TO MOVE  •  RIGHT-CLICK FOR MENU   <- footer
+ *   DRAG TO MOVE  •  RIGHT-CLICK FOR MENU   <- footer ("LOCKED IN PLACE" when locked)
  */
 #define LAYOUT_HEADER   68
 #define LAYOUT_BAR_ROW  54
@@ -447,16 +447,18 @@ int hud_base_height(const HudData *data)
     return height;
 }
 
-/* "834 KB/s", "1.2 MB/s", ... */
+/*
+ * Speed in megabits per second, like internet plans and speed tests:
+ * "0.04 Mbps", "4.25 Mbps", "38.6 Mbps", "312 Mbps".
+ * (1 byte = 8 bits, 1 megabit = 1,000,000 bits.)
+ */
 static void format_speed(wchar_t *out, size_t count, double bytes_per_s)
 {
-    if (bytes_per_s < 1024) {
-        _snwprintf(out, count - 1, L"%.0f B/s", bytes_per_s);
-    } else if (bytes_per_s < 1024 * 1024) {
-        _snwprintf(out, count - 1, L"%.0f KB/s", bytes_per_s / 1024);
-    } else {
-        _snwprintf(out, count - 1, L"%.1f MB/s", bytes_per_s / (1024 * 1024));
-    }
+    double mbps = bytes_per_s * 8.0 / 1000000.0;
+    const wchar_t *format = mbps < 10.0  ? L"%.2f Mbps"
+                          : mbps < 100.0 ? L"%.1f Mbps"
+                          :                L"%.0f Mbps";
+    _snwprintf(out, count - 1, format, mbps);
     out[count - 1] = L'\0';
 }
 
@@ -558,7 +560,9 @@ static void draw_contents(
     #undef BAR_ROW
 
     /* Footer stays pinned to the bottom edge. */
-    draw_text(canvas, L"DRAG TO MOVE  \x2022  RIGHT-CLICK FOR MENU",
+    draw_text(canvas, data->position_locked
+                      ? L"LOCKED IN PLACE  \x2022  RIGHT-CLICK FOR MENU"
+                      : L"DRAG TO MOVE  \x2022  RIGHT-CLICK FOR MENU",
               margin, height - S(29), content_width, S(18),
               theme->muted, S(9), FALSE);
 

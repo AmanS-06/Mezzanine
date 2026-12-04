@@ -6,14 +6,19 @@
 
 /*
  * Settings remembered between runs. Stored in a small text file:
- *   %APPDATA%\DesktopHUD\settings.ini
+ *   %APPDATA%\Mezzanine\settings.ini
  *
- * Position is NOT saved on purpose: the HUD always opens top-right.
+ * Position: if has_position is FALSE (first run, or the saved spot is no
+ * longer on any screen), the HUD opens in the top-right corner.
  */
 typedef struct {
     int  width;
     int  height;
     BOOL size_locked;
+    BOOL has_position;   /* x, y below are valid */
+    int  x;              /* top-left corner, in screen pixels */
+    int  y;
+    BOOL position_locked;/* TRUE = can't be dragged around */
     BOOL always_on_top;
     HudStyle style;      /* theme, background, accent color, opacity */
     BOOL show_gpu;       /* which extra stats are on */

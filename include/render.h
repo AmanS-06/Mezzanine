@@ -63,6 +63,8 @@ typedef struct {
 
     BOOL        show_disk;
     DiskInfo    disk;
+
+    BOOL        position_locked;   /* footer says "LOCKED" instead of "DRAG TO MOVE" */
 } HudData;
 
 /* Layout height (at HUD_BASE_WIDTH) needed to show `data`. */

@@ -100,6 +100,18 @@ void config_load(HudSettings *settings)
         GetPrivateProfileIntW(SECTION, L"SizeLocked", settings->size_locked, path) != 0;
     settings->always_on_top =
         GetPrivateProfileIntW(SECTION, L"AlwaysOnTop", settings->always_on_top, path) != 0;
+    settings->position_locked =
+        GetPrivateProfileIntW(SECTION, L"PositionLocked", settings->position_locked, path) != 0;
+
+    /* Position: only used if both X and Y are in the file. */
+    const int MISSING = -1000000;
+    int x = GetPrivateProfileIntW(SECTION, L"X", MISSING, path);
+    int y = GetPrivateProfileIntW(SECTION, L"Y", MISSING, path);
+    if (x != MISSING && y != MISSING) {
+        settings->x = x;
+        settings->y = y;
+        settings->has_position = TRUE;
+    }
 
     HudStyle *style = &settings->style;
 
@@ -156,6 +168,11 @@ void config_save(const HudSettings *settings)
     write_int(L"Height",      settings->height,        path);
     write_int(L"SizeLocked",  settings->size_locked,   path);
     write_int(L"AlwaysOnTop", settings->always_on_top, path);
+    write_int(L"PositionLocked", settings->position_locked, path);
+    if (settings->has_position) {
+        write_int(L"X", settings->x, path);
+        write_int(L"Y", settings->y, path);
+    }
     write_int(L"Theme",       settings->style.theme,   path);
     write_color(L"Background", settings->style.background, path);
     write_color(L"Accent",     settings->style.accent,     path);

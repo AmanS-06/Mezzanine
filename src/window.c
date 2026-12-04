@@ -48,6 +48,8 @@
 #define MENU_SHOW_GPU    1006   // "Show" submenu: which stats are on
 #define MENU_SHOW_NET    1007
 #define MENU_SHOW_DISK   1008
+#define MENU_LOCK_POS    1009   // stop it from being dragged around
+#define MENU_TOP_RIGHT   1010   // move to the top-right corner and lock there
 
 /* Glass state, decided when the window is created. */
 static BOOL glass_enabled = FALSE;       // blur behind the HUD works
@@ -56,11 +58,14 @@ static BOOL system_corners = FALSE;      // Windows 11 rounds our corners
 /*
  * Remembered settings (size, lock, always-on-top). Loaded at startup,
  * saved whenever one of them changes. size_locked = TRUE means the edges
- * can't be dragged to resize (moving still works).
+ * can't be dragged to resize; position_locked = TRUE means it can't be
+ * dragged around.
  */
 static HudSettings settings = {
     HUD_WIDTH, 0,            // size (height is calculated from the width)
     FALSE,                   // size_locked
+    FALSE, 0, 0,             // has_position, x, y (none yet: top-right)
+    FALSE,                   // position_locked
     FALSE,                   // always_on_top
     {                        // colors
         HUD_THEME_DARK,
@@ -108,6 +113,9 @@ static int disk_ticks = 0;
 /* TRUE while the HUD is being moved/resized with the mouse. */
 static BOOL in_size_move = FALSE;
 
+/* While resizing: was the HUD touching the right edge when it started? */
+static BOOL resize_anchor_right = FALSE;
+
 /* TRUE if a redraw was skipped because the HUD was covered. */
 static BOOL display_stale = FALSE;
 
@@ -130,8 +138,10 @@ static void collect_data(BOOL refresh_disk)
         data.network = network_get_info();
     }
 
+    data.position_locked = settings.position_locked;
+
     data.show_disk = settings.show_disk;
-    if (settings.show_disk && (refresh_disk || ++disk_ticks >= DISK_REFRESH_TICKS)) {
+    if (settings.show_disk &&(refresh_disk || ++disk_ticks >= DISK_REFRESH_TICKS)) {
         data.disk = disk_get_info();
         disk_ticks = 0;
     }
@@ -202,12 +212,56 @@ static void CALLBACK on_foreground_change(
  * Edges/corners -> resize (Windows shows the resize cursor and handles
  * the dragging for us). Everywhere else -> "title bar", which moves it.
  */
+static LRESULT edge_hit_test(HWND hwnd, LPARAM lParam);
+
+/* Work area (screen minus taskbar) of the monitor the HUD is on. */
+static RECT work_area_of(HWND hwnd)
+{
+    MONITORINFO info;
+    info.cbSize = sizeof(info);
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
+    return info.rcWork;
+}
+
+/*
+ * When the position is locked, resizing keeps one corner still: the
+ * top-right one if the HUD touches the right edge of the screen,
+ * otherwise the top-left one.
+ */
+static BOOL anchored_right(HWND hwnd)
+{
+    RECT rc, work = work_area_of(hwnd);
+    GetWindowRect(hwnd, &rc);
+    return rc.right >= work.right;
+}
+
 static LRESULT hit_test(HWND hwnd, LPARAM lParam)
 {
+    /* Locked in place: no moving (HTCLIENT = just a normal click). */
+    LRESULT body = settings.position_locked ? HTCLIENT : HTCAPTION;
+
     if (settings.size_locked) {
-        return HTCAPTION;
+        return body;
     }
 
+    LRESULT hit = edge_hit_test(hwnd, lParam);
+    if (hit == HTCAPTION) {
+        return body;
+    }
+
+    /* Locked in place: only the edges that keep the anchored corner still. */
+    if (settings.position_locked) {
+        BOOL ok = anchored_right(hwnd)
+            ? (hit == HTLEFT  || hit == HTBOTTOM || hit == HTBOTTOMLEFT)
+            : (hit == HTRIGHT || hit == HTBOTTOM || hit == HTBOTTOMRIGHT);
+        return ok ? hit : HTCLIENT;
+    }
+    return hit;
+}
+
+/* Which edge/corner the cursor is on (HTCAPTION = none). */
+static LRESULT edge_hit_test(HWND hwnd, LPARAM lParam)
+{
     POINT p = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
     ScreenToClient(hwnd, &p);
 
@@ -251,6 +305,16 @@ static void update_shape(HWND hwnd, int width, int height)
     SetWindowRgn(hwnd, shape, TRUE);   // Windows owns the region now
 }
 
+/* Copy the HUD's current spot into the settings (saved by the caller). */
+static void remember_position(HWND hwnd)
+{
+    RECT rc;
+    GetWindowRect(hwnd, &rc);
+    settings.x = rc.left;
+    settings.y = rc.top;
+    settings.has_position = TRUE;
+}
+
 /* Hide the HUD to the tray, or bring it back. */
 static void set_hud_visible(HWND hwnd, BOOL visible)
 {
@@ -261,6 +325,8 @@ static void set_hud_visible(HWND hwnd, BOOL visible)
         ShowWindow(hwnd, SW_HIDE);
     }
 }
+
+static void run_menu_command(HWND hwnd, int choice);
 
 static void show_context_menu(HWND hwnd)
 {
@@ -283,12 +349,21 @@ static void show_context_menu(HWND hwnd)
         MENU_TOPMOST,
         L"Always on top"
     );
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(
+        menu,
+        MF_STRING | (settings.position_locked ? MF_CHECKED : MF_UNCHECKED),
+        MENU_LOCK_POS,
+        L"Lock position"
+    );
     AppendMenuW(
         menu,
         MF_STRING | (settings.size_locked ? MF_CHECKED : MF_UNCHECKED),
         MENU_LOCK_SIZE,
         L"Lock size"
     );
+    AppendMenuW(menu, MF_STRING, MENU_TOP_RIGHT, L"Lock to top-right corner");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, MENU_APPEARANCE, L"Appearance...");
 
     // "Show" submenu: turn the extra stats on/off.
@@ -322,8 +397,14 @@ static void show_context_menu(HWND hwnd)
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
 
+    run_menu_command(hwnd, choice);
+}
+
+/* Carry out a menu choice (from the menu, or sent as WM_COMMAND). */
+static void run_menu_command(HWND hwnd, int choice)
+{
     if (choice == MENU_SHOW_HIDE) {
-        set_hud_visible(hwnd, !visible);
+        set_hud_visible(hwnd, !IsWindowVisible(hwnd));
     } else if (choice == MENU_APPEARANCE) {
         appearance_open((HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE),
                         hwnd, &settings.style, on_appearance_change);
@@ -346,6 +427,25 @@ static void show_context_menu(HWND hwnd)
     } else if (choice == MENU_LOCK_SIZE) {
         settings.size_locked = !settings.size_locked;
         config_save(&settings);
+    } else if (choice == MENU_LOCK_POS) {
+        settings.position_locked = !settings.position_locked;
+        remember_position(hwnd);
+        config_save(&settings);
+        data.position_locked = settings.position_locked;
+        InvalidateRect(hwnd, NULL, FALSE);   // footer text changes
+    } else if (choice == MENU_TOP_RIGHT) {
+        // Snap to the top-right corner of this screen and lock it there.
+        RECT rc, work = work_area_of(hwnd);
+        GetWindowRect(hwnd, &rc);
+        SetWindowPos(hwnd, NULL,
+                     work.right - (rc.right - rc.left) - HUD_MARGIN_RIGHT,
+                     work.top + HUD_MARGIN_TOP, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        settings.position_locked = TRUE;
+        remember_position(hwnd);
+        config_save(&settings);
+        data.position_locked = TRUE;
+        InvalidateRect(hwnd, NULL, FALSE);
     } else if (choice == MENU_TOPMOST) {
         desktop_set_topmost(hwnd, !desktop_is_topmost());
         settings.always_on_top = desktop_is_topmost();
@@ -390,11 +490,8 @@ static LRESULT CALLBACK WndProc(
     {
         case WM_COMMAND:
             // Menu commands sent as messages (the menu itself returns its
-            // choice directly; this lets other code open the panel too).
-            if (LOWORD(wParam) == MENU_APPEARANCE) {
-                appearance_open((HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE),
-                                hwnd, &settings.style, on_appearance_change);
-            }
+            // choice directly; this lets other code use them too).
+            run_menu_command(hwnd, LOWORD(wParam));
             return 0;
 
         case WM_HUD_SHOW:
@@ -487,9 +584,13 @@ static LRESULT CALLBACK WndProc(
             if (width > max_width())   width = max_width();
             int height = height_for_width(width);
 
+            // Bottom edge: grows to the left, except when locked in place
+            // away from the right edge (then the left edge stays put).
+            BOOL bottom_grows_left = !settings.position_locked || resize_anchor_right;
+
             if (wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT ||
                 wParam == WMSZ_BOTTOMLEFT || wParam == WMSZ_TOP ||
-                wParam == WMSZ_BOTTOM) {
+                (wParam == WMSZ_BOTTOM && bottom_grows_left)) {
                 r->left = r->right - width;
             } else {
                 r->right = r->left + width;
@@ -515,6 +616,7 @@ static LRESULT CALLBACK WndProc(
         case WM_ENTERSIZEMOVE:
             desktop_set_dragging(TRUE);      // drag started
             in_size_move = TRUE;
+            resize_anchor_right = anchored_right(hwnd);
             return 0;
 
         case WM_EXITSIZEMOVE:
@@ -523,14 +625,17 @@ static LRESULT CALLBACK WndProc(
             in_size_move = FALSE;
             desktop_update_layer(hwnd);      // fix the layer once
 
-            // If the size changed, remember it for next time.
+            // If the size or position changed, remember it for next time.
             RECT rc;
             GetWindowRect(hwnd, &rc);
             int width = rc.right - rc.left;
             int height = rc.bottom - rc.top;
-            if (width != settings.width || height != settings.height) {
+            if (width != settings.width || height != settings.height ||
+                !settings.has_position ||
+                rc.left != settings.x || rc.top != settings.y) {
                 settings.width = width;
                 settings.height = height;
+                remember_position(hwnd);
                 config_save(&settings);
             }
             return 0;
@@ -634,10 +739,32 @@ HWND window_create(HINSTANCE instance, int show_command)
     if (settings.width > max_w)         settings.width = max_w;
     settings.height = height_for_width(settings.width);
 
-    // Top-right corner, using the remembered width.
+    // Default spot: top-right corner, using the remembered width.
     // Right edge = right edge of the work area (where the taskbar starts).
     int start_x = work.right - settings.width - HUD_MARGIN_RIGHT;
     int start_y = work.top + HUD_MARGIN_TOP;
+
+    /*
+     * Where it was last time, if that's still on a screen (a monitor may
+     * have been unplugged). Nudge it fully inside that screen's work area.
+     */
+    if (settings.has_position) {
+        RECT saved = { settings.x, settings.y,
+                       settings.x + settings.width, settings.y + settings.height };
+        HMONITOR monitor = MonitorFromRect(&saved, MONITOR_DEFAULTTONULL);
+        MONITORINFO info;
+        info.cbSize = sizeof(info);
+        if (monitor && GetMonitorInfoW(monitor, &info)) {
+            RECT area = info.rcWork;
+            int x = settings.x, y = settings.y;
+            if (x + settings.width > area.right)   x = area.right - settings.width;
+            if (y + settings.height > area.bottom) y = area.bottom - settings.height;
+            if (x < area.left) x = area.left;
+            if (y < area.top)  y = area.top;
+            start_x = x;
+            start_y = y;
+        }
+    }
 
     HWND hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW |   // hidden from taskbar and Alt+Tab

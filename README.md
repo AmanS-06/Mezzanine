@@ -25,7 +25,8 @@ never connects to the internet.
 
 - **CPU**: how busy your processor is
 - **RAM**: how much memory is in use
-- **Network**: current download and upload speed
+- **Network**: current download and upload speed, in Mbps (the same unit
+  internet plans and speed tests use)
 - **Disk space**: used / total for each internal drive (C:, D:, ...)
 - **GPU** *(off by default, see below)*: NVIDIA graphics card usage,
   temperature and video memory
@@ -43,21 +44,27 @@ RAM:
 - Frosted-glass background that blurs whatever is behind it
 - Dark, Light, or your own colors (background, accent, see-through amount)
 - Smooth rounded corners and crisp text at any size
-- Opens in the top-right corner of your screen, right next to the taskbar
+- Opens where you left it (top-right corner the first time), and can be
+  locked in place anywhere
 - Stays visible when you press Win+D (Show Desktop)
 - Optional "Always on top" mode if you want it above your apps instead
 - Hides to the system tray; only one copy can run at a time
 
 ## Using it
 
-- **Move it:** drag it anywhere.
+- **Move it:** drag it anywhere. It opens in the same spot next time.
 - **Resize it:** drag an edge or corner. It keeps its proportions, so text
   never gets squashed. "Lock size" stops accidental resizing.
+- **Lock it in place:** "Lock position" stops it from being dragged.
+  "Lock to top-right corner" snaps it back to the corner and locks it
+  there.
 - **Hide / show it:** left-click the tray icon.
 - **Menu:** right-click the HUD or the tray icon:
   - *Hide to tray / Show HUD*
   - *Always on top*
+  - *Lock position*
   - *Lock size*
+  - *Lock to top-right corner*
   - *Appearance...*: theme, colors and see-through amount, with a color
     picker. Changes show instantly.
   - *Show*: turn GPU, Network speed and Disk space on or off
@@ -116,6 +123,9 @@ Your settings are saved as a plain text file:
 You normally never need to open it, but you can edit it by hand.
 Colors are written the way web designers write them (`#RRGGBB`):
 
+    X=1489             ; where it sits on screen (top-left corner, in pixels)
+    Y=0
+    PositionLocked=1   ; 1 = can't be dragged
     Theme=2            ; 0 = Dark, 1 = Light, 2 = Custom
     Background=#1E3A8A ; background color, used when Theme=2
     Accent=#F0C828     ; color of the bars
@@ -124,7 +134,9 @@ Colors are written the way web designers write them (`#RRGGBB`):
     ShowNetwork=1
     ShowDisk=1
 
-Delete the file to reset everything to defaults.
+Delete the file to reset everything to defaults. If the saved spot is no
+longer on any screen (say, a monitor was unplugged), it opens in the
+top-right corner instead.
 
 ## How it works (a peek under the hood)
 
